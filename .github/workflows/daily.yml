@@ -4,6 +4,11 @@ on:
     - cron: '15 5 * * *'   # mañana: build + deploy + post + indexnow + histórico
     - cron: '15 13 * * *'  # mediodía: build + deploy (sin post)
   workflow_dispatch:
+    inputs:
+      post:
+        description: 'Publicar en Telegram y avisar a IndexNow (false = solo build y deploy)'
+        type: boolean
+        default: true
 concurrency:
   group: daily
 permissions:
@@ -16,6 +21,8 @@ jobs:
       SITE_URL: ${{ secrets.SITE_URL }}
       AMAZON_TAG: ${{ secrets.AMAZON_TAG }}
       ADSENSE_CLIENT: ${{ secrets.ADSENSE_CLIENT }}
+      ADSENSE_SLOT: ${{ secrets.ADSENSE_SLOT }}
+      GSC_VERIFICATION: ${{ vars.GSC_VERIFICATION }}
       INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
       OWNER_NAME: ${{ secrets.OWNER_NAME }}
       OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
@@ -34,7 +41,7 @@ jobs:
       - run: npm run build
       - run: npx -y wrangler@4.171.0 pages deploy dist --project-name gasolinerasbaratas --branch main --commit-dirty=true
       - name: Post Telegram + IndexNow (solo ejecución de la mañana)
-        if: github.event.schedule != '15 13 * * *'
+        if: github.event.schedule != '15 13 * * *' && github.event.inputs.post != 'false'
         run: |
           npm run post
           npm run indexnow || true

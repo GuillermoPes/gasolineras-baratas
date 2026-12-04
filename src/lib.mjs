@@ -35,27 +35,47 @@ export const parseFecha = (s) => { const m = /(\d\d)\/(\d\d)\/(\d{4}) (\d\d:\d\d
 
 const SMALL = new Set(['de', 'del', 'la', 'las', 'el', 'los', 'y', 'en']);
 // "CORUÑA (A)" -> "A Coruña"; "PALMAS (LAS)" -> "Las Palmas"
-export const articulo = (s) => s.replace(/^(.*?)\s*\((A|AS|O|OS|EL|LA|LAS|LOS|L'|ELS|LES|ILLES)\)$/i, '$2 $1');
+export const articulo = (s) => s.replace(/^(.*?)\s*\((A|AS|O|OS|EL|LA|LAS|LOS|L'|ELS|LES|ILLES)\)$/i, (_, n, art) => (art.endsWith("'") ? art + n : `${art} ${n}`));
 export const titulo = (s) => articulo(s.trim()).toLowerCase().replace(/(^|[\s/(-])(\S)/g, (m, a, b, off, str) => {
   const w = str.slice(off + a.length).split(/[\s/)-]/)[0];
   return a + (off > 0 && SMALL.has(w) ? b : b.toUpperCase());
 });
 export const nombreMuni = (s) => { const t = articulo(String(s).trim()); return t === t.toUpperCase() ? titulo(t) : t; };
 
+// Dirección corta para distinguir estaciones del mismo rótulo: "Avenida Fabregada, 55" -> "Av. Fabregada, 55".
+export const dirCorta = (d, n = 32) => {
+  const t = String(d).replace(/^(Calle|Carrer)\s+(de\s+)?/i, 'C/ ').replace(/^Avenida\s+(de\s+)?/i, 'Av. ').replace(/^Carretera\s+/i, 'Ctra. ').replace(/,?\s*(S\/N|SN)$/i, '').trim();
+  return t.length <= n ? t : t.slice(0, n - 1).replace(/[\s,]+\S*$/, '') + '…';
+};
+
+// Calidad de datos. Venta restringida (Tipo Venta "R", solo socios) y precios atípicos (< 75 % de la mediana provincial del combustible)
+// no entran en rankings, medias ni «la más barata»; se muestran marcados.
+export const UMBRAL_ATIPICO = 0.75, MIN_MEDIANA = 5; // ponytail: con menos de 5 precios en la provincia la mediana no es fiable y no se marca nada.
+export const mediana = (xs) => { const a = [...xs].sort((x, y) => x - y), n = a.length; return n ? (n % 2 ? a[n >> 1] : (a[n / 2 - 1] + a[n / 2]) / 2) : null; };
+export function marcar(stations) {
+  const g = {};
+  for (const s of stations) if (!s.restr) for (const f of FUELS) if (s.p[f.k] != null) (g[s.pid + f.k] ||= []).push(s.p[f.k]);
+  const med = Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.length >= MIN_MEDIANA ? mediana(v) : null]));
+  for (const s of stations) { s.out = {}; for (const f of FUELS) { const m = med[s.pid + f.k]; if (m && s.p[f.k] != null && s.p[f.k] < m * UMBRAL_ATIPICO) s.out[f.k] = true; } }
+  return stations;
+}
+export const elegible = (s, k) => s.p[k] != null && !s.restr && !s.out?.[k];
+
 export function normalizar(json) {
   const fecha = parseFecha(json.Fecha);
-  const stations = json.ListaEESSPrecio.map((e) => {
+  const vistos = new Set();
+  const stations = json.ListaEESSPrecio.filter((e) => !vistos.has(e.IDEESS) && vistos.add(e.IDEESS)).map((e) => {
     const lat = parseCoord(e.Latitud), lon = parseCoord(e['Longitud (WGS84)']);
     const p = {};
     for (const f of FUELS) p[f.k] = parsePrecio(e[f.f]);
     const otros = Object.entries(e).filter(([k, v]) => k.startsWith('Precio ') && !MAIN.has(k) && parsePrecio(v)).map(([k, v]) => [k.slice(7), parsePrecio(v)]);
-    return { id: e.IDEESS, rotulo: (e['Rótulo'] || 'Gasolinera').trim(), dir: titulo(e['Dirección'] || ''), cp: e['C.P.'], muni: nombreMuni(e.Municipio), mid: e.IDMunicipio, prov: titulo(e.Provincia), pid: e.IDProvincia, lat, lon, horario: (e.Horario || '').trim(), p, otros, isla: ISLAS.has(e.IDProvincia) };
+    return { id: e.IDEESS, rotulo: (e['Rótulo'] || 'Gasolinera').trim(), dir: titulo(e['Dirección'] || ''), cp: e['C.P.'], muni: nombreMuni(e.Municipio), mid: e.IDMunicipio, prov: titulo(e.Provincia), pid: e.IDProvincia, lat, lon, horario: (e.Horario || '').trim(), restr: String(e['Tipo Venta'] || '').trim().toUpperCase() === 'R', p, otros, isla: ISLAS.has(e.IDProvincia) };
   }).filter((s) => s.lat != null && s.lon != null && Object.values(s.p).some(Boolean));
-  return { fecha, stations };
+  return { fecha, stations: marcar(stations) };
 }
 
 export const media = (xs) => { xs = xs.filter((x) => x != null); return xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 1e4) / 1e4 : null; };
-const medias = (sts) => FUELS.map((f) => media(sts.map((s) => s.p[f.k])));
+const medias = (sts) => FUELS.map((f) => media(sts.map((s) => (elegible(s, f.k) ? s.p[f.k] : null))));
 // Entrada de histórico: { pen:[5], isl:[5], prov:{pid:[5]} } (orden de FUELS).
 export function agregar(stations) {
   const pids = [...new Set(stations.map((s) => s.pid))].sort();
@@ -65,7 +85,7 @@ export const mediaDe = (arr, k) => arr?.[FUELS.findIndex((f) => f.k === k)] ?? n
 export const delta = (hoy, ayer) => (hoy == null || ayer == null ? null : Math.round((hoy - ayer) * 1e4) / 1e4);
 
 export const ranking = (items, get, asc = true) => items.map((x) => [x, get(x)]).filter(([, v]) => v != null).sort((a, b) => (asc ? a[1] - b[1] : b[1] - a[1]) || String(a[0].id ?? a[0]).localeCompare(String(b[0].id ?? b[0]))).map(([x]) => x);
-export const baratas = (sts, k, n) => ranking(sts, (s) => s.p[k]).slice(0, n);
+export const baratas = (sts, k, n) => ranking(sts.filter((s) => elegible(s, k)), (s) => s.p[k]).slice(0, n);
 
 export function haversine(a, b) {
   const r = (x) => (x * Math.PI) / 180, dl = r(b.lat - a.lat), dn = r(b.lon - a.lon);
@@ -79,10 +99,10 @@ export function rejilla(stations) {
   for (const s of stations) { const key = `${celda(s.lat)},${celda(s.lon)}`; (g.get(key) || g.set(key, []).get(key)).push(s); }
   return g;
 }
-export function cercanas(s, g, k, { km = 10, n = 5 } = {}) {
+export function cercanas(s, g, k, { km = 5, n = 5 } = {}) {
   const cx = celda(s.lat), cy = celda(s.lon), c = [];
   for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const o of g.get(`${cx + i},${cy + j}`) || []) {
-    if (o.id === s.id || o.p[k] == null) continue;
+    if (o.id === s.id || !elegible(o, k)) continue;
     const d = haversine(s, o);
     if (d <= km) c.push({ ...o, d });
   }
