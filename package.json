@@ -1,0 +1,11 @@
+{
+  "name": "gasolineras-baratas", "private": true, "type": "module",
+  "engines": { "node": ">=22.9" },
+  "scripts": {
+    "fetch": "node --env-file-if-exists=.env src/fetch.mjs",
+    "build": "node --env-file-if-exists=.env src/build.mjs",
+    "post": "node --env-file-if-exists=.env src/telegram.mjs",
+    "indexnow": "node --env-file-if-exists=.env src/indexnow.mjs",
+    "test": "node --test"
+  }
+}
